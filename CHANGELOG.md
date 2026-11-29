@@ -4,6 +4,26 @@ Notable changes per release. The format follows [Keep a Changelog](https://keepa
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-11-29
+
+### Added
+- A setting for which cheaper points get a card: every one, only those worth the walk (the default), or only big ones. Worth the walk means a real share of the fare and enough for each minute of walking, so 2,000 toman counts on a short ride and not on a long one. The Android app keeps the choice for both services.
+- When the rule held back a small saving, the panel says how much and how far, and "show it" opens that card with a note that the rule is in the settings.
+- The other service's price shows before a search too. When it is cheaper than every card, it leads the panel with its own button.
+- The panel brings its own Persian face (Vazirmatn), so it looks the same on Snapp and Tapsi.
+
+### Changed
+- Result cards are shorter: the final price and how much cheaper on the first line, the walk and whether it moves the pickup or the drop-off on the second. "Not there" is a small cross next to "apply", and the chosen card shows its whole place name.
+- Price differences show as an amount with a falling or rising line instead of the words "cheaper" and "dearer" (screen readers still hear them). Cards, the other service and the custom-point box use the same chip.
+- Comparing with the other service is one "compare" button with a cross to decline; declining says it can be turned on in the settings. Its row always has a button to open it, cheaper or not.
+- A search in progress shows the count over a thin bar, with placeholders shaped like the cards so the panel keeps its height.
+- After a result, "search again" and "change the search" are two equal buttons at the end of the list instead of a fixed bar. Old prices get one short line; nothing searches again by itself, so no quotes are spent without the rider asking.
+- The guide moved into the settings, and its steps, the README, the project page and the screenshots show the new panel.
+
+### Fixed
+- The other service is compared with the same price the panel shows as the current one, for the ride type the rider picked.
+- The Android start screen keeps its dots and main button in place between pages.
+
 ## [2.7.1] - 2026-11-23
 
 ### Fixed
@@ -175,7 +195,8 @@ The first release of these changes. The v2.6.0 tag was never published: its rele
 
 First public release.
 
-[Unreleased]: https://github.com/MehdiHadizadeh/yeghadam/compare/v2.7.1...HEAD
+[Unreleased]: https://github.com/MehdiHadizadeh/yeghadam/compare/v2.8.0...HEAD
+[2.8.0]: https://github.com/MehdiHadizadeh/yeghadam/releases/tag/v2.8.0
 [2.7.1]: https://github.com/MehdiHadizadeh/yeghadam/releases/tag/v2.7.1
 [2.7.0]: https://github.com/MehdiHadizadeh/yeghadam/releases/tag/v2.7.0
 [2.6.2]: https://github.com/MehdiHadizadeh/yeghadam/releases/tag/v2.6.2

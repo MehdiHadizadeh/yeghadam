@@ -34,7 +34,8 @@ h1 em{font-style:normal;color:var(--lime)}
 .il li + li{border-top:1px solid rgba(255,255,255,.08)}
 .il i{width:32px;height:32px;flex:none;display:grid;place-items:center;border-radius:50%;border:1.5px solid rgba(197,240,74,.55);color:var(--lime)}
 .il svg{width:16px;height:16px}
-.act{flex:none;display:flex;flex-direction:column;gap:6px;padding-top:14px}
+/* Same height on every screen (room for dots, a main and a secondary button), so the dots and the main button stay put. */
+.act{flex:none;display:flex;flex-direction:column;gap:6px;padding-top:14px;min-height:139px}
 .dots{display:flex;gap:5px;justify-content:center;margin-bottom:10px}
 .dots i{width:7px;height:7px;border-radius:4px;background:rgba(255,255,255,.2);transition:all .3s}
 .dots i.on{width:20px;background:var(--lime)}

@@ -16,7 +16,11 @@ const banner = (shell) => `/*
  * Only asks Snapp or Tapsi for price quotes (and reads public map tiles). It never requests a ride.
  */
 `;
-const body = fs.readFileSync(at('src', 'core.js'), 'utf8') + '\n' + fs.readFileSync(at('src', 'ui.js'), 'utf8');
+// The panel's face (Vazirmatn, SIL OFL 1.1, Persian subset) goes into the script itself, so every shell has it.
+const font = fs.readFileSync(at('android', 'app', 'src', 'main', 'assets', 'Vazirmatn.woff2')).toString('base64');
+const ui = fs.readFileSync(at('src', 'ui.js'), 'utf8');
+if (!ui.includes("'__YEGHADAM_FONT__'")) throw new Error('src/ui.js has no font placeholder');
+const body = fs.readFileSync(at('src', 'core.js'), 'utf8') + '\n' + ui.replace("'__YEGHADAM_FONT__'", () => `'${font}'`);
 
 function write(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true });

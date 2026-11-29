@@ -13,6 +13,21 @@
 
   const EARTH_R = 6371008.8;
   const MIN_SAVING = 10000; // rial (1,000 toman): Snapp rounds prices to 1,000 toman
+  // Whether a saving is worth the walk is relative: 2,000 toman matters on a 20,000 ride, not on a 200,000 one. A card
+  // shows only when the saving is a real share of the fare and pays enough (rial) for each minute of walking. The rider
+  // picks the level; `any` keeps every saving of at least MIN_SAVING.
+  const WORTH = {
+    any: null,
+    normal: { share: 0.05, perMinute: 15000 },
+    strict: { share: 0.1, perMinute: 30000 },
+  };
+  const METERS_PER_MINUTE = 75;
+  const walkMinutes = (walk) => Math.max(0.5, (walk || 0) / METERS_PER_MINUTE);
+  function worthWalking(saving, base, walk, rule) {
+    if (rule === undefined) rule = WORTH.normal;
+    if (!(saving >= MIN_SAVING)) return false;
+    return !rule || (saving >= base * rule.share && saving / walkMinutes(walk) >= rule.perMinute);
+  }
   const rad = (d) => (d * Math.PI) / 180;
   const deg = (r) => (r * 180) / Math.PI;
 
@@ -895,14 +910,16 @@
 
   /*
    * Result cards: Pareto frontier over (walk, price) of single changes (origin or destination) plus the combo when it
-   * beats every single change. At most `max` cards: nearest saving, balanced, cheapest.
+   * beats every single change. At most `max` cards: nearest saving, balanced, cheapest. Savings not worth the walk
+   * under `rule` (a WORTH level; normal when left out, every saving when true or null) are left out.
    */
-  function cards(res, sid, max) {
+  function cards(res, sid, max, rule) {
+    if (rule === true) rule = null;
     max = max || 3;
     if (sid == null) sid = res.sid;
     const bp = priceOf(res.base, sid);
     if (!isFinite(bp)) return [];
-    const ok = (c) => !c.dismissed && bp - priceOf(c, sid) >= MIN_SAVING;
+    const ok = (c) => !c.dismissed && worthWalking(bp - priceOf(c, sid), bp, c.walk, rule);
     const all = res.origins.concat(res.dests).filter(ok);
     if (res.combo && ok(res.combo) && all.every((c) => priceOf(res.combo, sid) < priceOf(c, sid))) all.push(res.combo);
     all.sort((a, b) => a.walk - b.walk || priceOf(a, sid) - priceOf(b, sid));
@@ -932,7 +949,7 @@
   const normalizeFa = (s) => String(s || '').replace(/[ـ‌]/g, '').replace(/[أإآ]/g, 'ا').replace(/ي/g, 'ی').replace(/ك/g, 'ک');
 
   return {
-    MIN_SAVING, distance, projector, direction, tileOf, tilesAround, decodeTile, edgeInfo, buildGraph, walkFrom,
+    MIN_SAVING, WORTH, worthWalking, walkMinutes, distance, projector, direction, tileOf, tilesAround, decodeTile, edgeInfo, buildGraph, walkFrom,
     pickCandidates, refineAround, toCandidate, gridCandidates, priceBody, parsePrices, tapsiPriceBody, parseTapsiPrices,
     tapsiTripMinutes, nameRoads, normalizeBudgets, tapsiRoutePoints, tapsiRouteSearch, reachText, limitWait,
     search, cards, priceOf, tripChange,

@@ -253,7 +253,7 @@ test('search: stays within budget, finds far side and better origin, re-quotes b
   assert.ok(res.requests <= 25 && res.requests === log.length);
   assert.ok(res.baseEnd && res.drift === 0);
   assert.equal(res.sid, 1);
-  const cs = C.cards(res, 1);
+  const cs = C.cards(res, 1, 3, true); // the fake savings are small; this checks the search, not the worth rule
   assert.ok(cs.length >= 1 && cs.length <= 3);
   assert.ok(cs.some((k) => k.c.kind === 'dest' && k.c.crossed && k.saving === 20000));
   assert.ok(cs.some((k) => k.c.kind === 'origin' && k.saving > 0));
@@ -327,11 +327,31 @@ test('cards: Pareto frontier, dismissed and tiny savings hidden', () => {
     origins: [mk(30, 795000, 'origin')],                   // 500 toman saving: below MIN_SAVING
     dests: [mk(20, 790000), mk(40, 790000), mk(60, 770000), mk(80, 780000), mk(100, 760000), mk(150, 740000)],
   };
-  const cs = C.cards(res, 1);
+  const cs = C.cards(res, 1, 3, true);
   assert.deepEqual(cs.map((k) => k.c.walk), [20, 60, 150]);
   assert.deepEqual(cs.map((k) => k.tag), ['nearest', 'balanced', 'cheapest']);
   res.dests[0].dismissed = true;
-  assert.equal(C.cards(res, 1)[0].c.walk, 40); // the equal-price point behind it moves up
+  assert.equal(C.cards(res, 1, 3, true)[0].c.walk, 40); // the equal-price point behind it moves up
+});
+
+test('cards: a saving shows only when it is worth the walk', () => {
+  const mk = (walk, p) => ({ kind: 'dest', walk, prices: { 1: p } });
+  // 85,000 toman ride
+  const res = { sid: 1, base: { prices: { 1: 850000 } }, combo: null, origins: [], dests: [
+    mk(70, 811000),   // 3,900 toman: under 5% of the fare
+    mk(95, 796000),   // 5,400 toman for about 1.3 minutes: shown
+    mk(300, 790000),  // 6,000 toman for 4 minutes: 1,500 a minute, exactly the floor: shown
+    mk(450, 785000),  // 6,500 toman for 6 minutes: too little a minute
+  ] };
+  assert.deepEqual(C.cards(res, 1).map((k) => k.c.walk), [95, 300]);
+  assert.deepEqual(C.cards(res, 1, 3, true).map((k) => k.c.walk), [70, 95, 450]);
+  // the same 3,900 toman on a 30,000 toman ride is worth it
+  assert.equal(C.worthWalking(39000, 300000, 70), true);
+  assert.equal(C.worthWalking(39000, 850000, 70), false);
+  // the rider's level: every saving, or only big ones
+  assert.deepEqual(C.cards(res, 1, 3, C.WORTH.any).map((k) => k.c.walk), [70, 95, 450]);
+  assert.deepEqual(C.cards(res, 1, 3, C.WORTH.strict).map((k) => k.c.walk), []);
+  assert.equal(C.worthWalking(9000, 100000, 0, C.WORTH.any), false); // under MIN_SAVING whatever the level
 });
 
 test('normalizeFa matches Snapp label spellings', () => {
