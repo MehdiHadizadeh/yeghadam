@@ -47,13 +47,22 @@
     full: { max: 25, both: 8, one: 12, secs: [10, 20], label: 'کامل' },
   };
   const depth = () => DEPTH[settings.depth] || DEPTH.full;
-  const defaults = { budgets: { origin: 200, dest: 200 }, category: CAR, services: {}, seenGuide: false, peer: null, auto: false, depth: 'full' };
+  // When a cheaper point is worth a card: every saving, only when it is worth the walk, or only big ones (core WORTH).
+  const WORTH_LABEL = { any: 'همه', normal: 'به‌صرفه', strict: 'فقط بزرگ' };
+  const WORTH_NOTE = {
+    any: 'هر نقطه‌ای که دست‌کم ۱٬۰۰۰ تومان ارزون‌تر باشه.',
+    normal: 'دست‌کم ۵٪ کرایه، و برای هر دقیقه پیاده‌روی دست‌کم ۱٬۵۰۰ تومان.',
+    strict: 'دست‌کم ۱۰٪ کرایه، و برای هر دقیقه پیاده‌روی دست‌کم ۳٬۰۰۰ تومان.',
+  };
+  const worthRule = () => C.WORTH[settings.worth] === undefined ? C.WORTH.normal : C.WORTH[settings.worth];
+  const defaults = { budgets: { origin: 200, dest: 200 }, category: CAR, services: {}, seenGuide: false, peer: null, auto: false, depth: 'full', worth: 'normal' };
   // Settings the Android app keeps for both services (see pullShared), each with how it is written as a short string.
   const flag = { get: (v) => v === '1', put: (v) => (v ? '1' : '') };
   const SHARED = {
     seenIntro: flag, seenGuide: flag, auto: flag,
     peer: { get: (v) => v, put: (v) => v || '' },
     depth: { get: (v) => v, put: (v) => v || '' },
+    worth: { get: (v) => v, put: (v) => v || '' },
     budgets: { // "origin:dest" in meters, e.g. "100:300"
       get: (v) => { const m = /^(\d+):(\d+)$/.exec(v); return m ? { origin: +m[1], dest: +m[2] } : undefined; },
       put: (b) => (b ? b.origin + ':' + b.dest : ''),
@@ -66,6 +75,7 @@
   function checkSettings() {
     if (settings.category !== CAR && settings.category !== BIKE) settings.category = CAR;
     if (!DEPTH[settings.depth]) settings.depth = 'full';
+    if (!WORTH_LABEL[settings.worth]) settings.worth = 'normal';
     settings.auto = settings.auto === true;
     if (!settings.services || typeof settings.services !== 'object') settings.services = {};
     settings.budgets = C.normalizeBudgets(settings, BUDGETS);
@@ -253,7 +263,7 @@
     if (state.resultKey && key !== state.resultKey) {
       if (state.running) cancelSearch();
       state.result = null; state.resultKey = ''; state.selected = null; state.error = null;
-      state.probe = null; state.applied = null; state.setup = true;
+      state.probe = null; state.applied = null; state.setup = true; state.showAll = null;
       drawMap();
     }
     if (settings.auto && key !== state.resultKey) autoRun(key);
@@ -715,7 +725,7 @@
     if (wait) { state.error = 'slow'; state.waitMin = wait; state.setup = true; emit(); return; }
     noteUsage('search');
     state.running = true; state.cancel = false; state.error = null; state.selected = null;
-    state.probe = null; state.applied = null; state.setup = false;
+    state.probe = null; state.applied = null; state.setup = false; state.showAll = null;
     state.resultKey = routeKey(state.route);
     state.result = null;
     emit(); drawMap();
@@ -757,7 +767,10 @@
     if (p) return p[want] ? want : +Object.keys(p)[0];
     return want;
   };
-  const currentCards = () => (state.result && state.result.base ? C.cards(state.result, sid()) : []);
+  // The rider's worth rule, unless they asked to see this result's small savings anyway.
+  const showingAll = () => !!state.showAll && state.showAll === state.resultKey;
+  const cardRule = () => (showingAll() ? null : worthRule());
+  const currentCards = () => (state.result && state.result.base ? C.cards(state.result, sid(), 3, cardRule()) : []);
   const allQuoted = () => {
     const r = state.result;
     const list = r ? r.origins.concat(r.dests) : [];
@@ -1057,7 +1070,6 @@
     const street = c.street || ROAD[c.cls] || 'خیابان';
     return c.crossed ? `اون‌ور ${street}` : `${street}، ${c.dir}`;
   }
-  const TAG = { nearest: 'نزدیک‌ترین', balanced: 'متعادل', cheapest: 'ارزون‌ترین', best: 'بهترین' };
   const ERR = {
     auth: `وارد حساب ${NAME} نیستی یا نشستت تموم شده. یه بار خارج شو و دوباره وارد شو.`,
     rate: `${NAME} موقتاً استعلام‌ها رو محدود کرده. چند دقیقه بعد دوباره امتحان کن.`,
@@ -1077,8 +1089,20 @@
     setTimeout(() => { if (state.toast === msg) { state.toast = null; emit(); } }, 2600);
   }
 
-  // The page's own Persian face (document fonts also apply inside the shadow root), then safe fallbacks.
-  const FONT = "IRANSansXFaNum, IRANSansX, Vazirmatn, Vazir, Tahoma, 'Segoe UI', sans-serif";
+  // Vazirmatn (SIL OFL 1.1, Persian subset), inlined by scripts/build.js so Snapp and Tapsi show the same type. It is
+  // added from bytes, which no page font-src policy covers, and document fonts also apply inside the shadow root.
+  const FONT_DATA = '__YEGHADAM_FONT__';
+  const FONT = "Yeghadam, Vazirmatn, Tahoma, 'Segoe UI', sans-serif";
+  (function loadFont() {
+    if (FONT_DATA.charAt(0) === '_' || typeof FontFace !== 'function' || !document.fonts) return;
+    try {
+      const bin = atob(FONT_DATA), buf = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+      const face = new FontFace('Yeghadam', buf.buffer, { weight: '100 900', display: 'swap' });
+      document.fonts.add(face);
+      face.load().catch(() => {});
+    } catch (e) {}
+  })();
   // brand mark: a ring (you are here) and, one step over, a lime dot (cheaper). Same drawing as the app icon.
   const LOGO = `<svg class="lg" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="5.6" fill="#15192e"/><circle cx="7.9" cy="15.8" r="2.6" fill="none" stroke="#fff" stroke-width="1.3"/><circle cx="15.9" cy="8.7" r="4.6" fill="#c5f04a"/></svg>`;
   // Long press on a phone, right click with a mouse.
@@ -1104,6 +1128,9 @@
     clock: svgIcon('<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>'),
     lock: svgIcon('<rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>'),
     hand: svgIcon('<path d="M18 11V6a2 2 0 0 0-4 0"/><path d="M14 10V4a2 2 0 0 0-4 0v2"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/>'),
+    tune: svgIcon('<path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>'),
+    fall: svgIcon('<path d="M22 17h-6"/><path d="M22 17v-6"/><path d="m22 17-8.5-8.5-5 5L2 7"/>'),
+    rise: svgIcon('<path d="M22 7h-6"/><path d="M22 7v6"/><path d="m22 7-8.5 8.5-5-5L2 17"/>'),
     walk: svgIcon('<path d="M4 16v-2.38C4 11.5 2.97 10.5 3 8c.03-2.72 1.49-6 4.5-6C9.37 2 10 3.8 10 5.5c0 3.11-2 5.66-2 8.68V16a2 2 0 1 1-4 0Z"/><path d="M20 20v-2.38c0-2.12 1.03-3.12 1-5.62-.03-2.72-1.49-6-4.5-6C14.63 6 14 7.8 14 9.5c0 3.11 2 5.66 2 8.68V20a2 2 0 1 0 4 0Z"/><path d="M16 17h4"/><path d="M4 13h4"/>'),
     pin: svgIcon('<path d="M20 10c0 5-5.54 10.19-7.4 11.8a1 1 0 0 1-1.2 0C9.54 20.19 4 15 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3"/>'),
     origin: svgIcon('<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2" fill="currentColor"/>'),
@@ -1136,8 +1163,6 @@
   .ic{display:grid;place-items:center;width:36px;height:36px;border-radius:12px;color:var(--ink2);flex:none}
   .ic:hover{background:var(--soft)}
   .ic svg{width:20px;height:20px}
-  .bar{height:3px;background:var(--soft);overflow:hidden;flex:none}
-  .bar i{display:block;height:100%;width:100%;background:var(--ink);transform-origin:right;transition:transform .3s cubic-bezier(.16,1,.3,1)}
   .bd{flex:1;min-height:0;overflow:auto;padding:2px 14px 14px;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#d3d6df transparent}
   .dock{flex:none;padding:10px 14px 12px;border-top:1px solid var(--line);background:#fff}
 
@@ -1182,63 +1207,104 @@
   .now .base small{display:inline}
   .base b{font-size:17px;font-weight:800}
   .age{font-size:12px;color:var(--mute);margin:2px 0}
-  .peer{display:flex;align-items:center;gap:10px;margin-top:8px;padding:6px 10px 8px 12px;border:1.5px solid var(--line);border-radius:14px;background:#fff;transition:background .2s,border-color .2s}
-  .pm{flex:1;min-width:0}
-  .peer.good{background:var(--lime0);border-color:var(--lime)}
-  .pt{display:flex;align-items:center;justify-content:flex-start;gap:2px;min-height:18px;font-size:12px;font-weight:700;color:var(--mute)}
-  .pt .spin{width:14px;height:14px}
-  .rf{display:grid;place-items:center;width:36px;height:36px;margin:-9px 0 -9px -4px;border-radius:10px;color:var(--mute)}
-  .rf svg{width:16px;height:16px}
-  .rf:hover{background:rgba(15,18,40,.06);color:var(--ink)}
-  .pr{display:flex;align-items:center;flex-wrap:wrap;gap:0 8px;margin-top:0}
-  .pp{font-size:16.5px;font-weight:800;line-height:1.5;white-space:nowrap}
-  .pv{font-size:11.5px;font-weight:800;line-height:1.5;padding:0 7px;white-space:nowrap;border-radius:8px;background:var(--soft2);color:var(--ink2)}
-  .peer.good .pv{background:var(--lime);color:var(--ink)}
-  .ps{font-size:13px;color:var(--ink2);margin-top:2px}
-  .pgo{display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:0 12px;border-radius:12px;background:var(--soft);color:var(--ink);font-size:12.5px;font-weight:800;white-space:nowrap;flex:none}
+  /* One-line status under the price: what changed and the one action, without a box. */
+  .slim{display:flex;align-items:center;gap:6px;min-height:32px;font-size:12.5px;line-height:1.5;color:var(--mute)}
+  .slim svg{width:14px;height:14px;flex:none}
+  .slim span{flex:1;min-width:0}
+  .slim.w{color:var(--warnI)}
+  .peer + .slim{margin-top:6px} /* the row's rule needs room under it */
+  .slim .spin{width:14px;height:14px;flex:none}
+  .done{display:flex;gap:10px;align-items:center;margin-top:10px;padding:10px 10px 10px 12px;border-radius:14px;background:var(--soft)}
+  .done .dic{display:grid;place-items:center;width:28px;height:28px;flex:none;border-radius:50%;background:var(--lime);color:var(--ink)}
+  .done .dic svg{width:16px;height:16px;stroke-width:2.8}
+  .done .dtx{flex:1;min-width:0}
+  .done b{display:block;font-size:14px;font-weight:800;color:var(--ink);line-height:1.5}
+  .done small{display:block;font-size:12px;line-height:1.55;color:var(--mute)}
+  .done .pgo{background:#fff}
+  .done .pgo:hover{background:var(--soft2)}
+  .pgo.sm{min-height:32px;padding:0 10px;font-size:12px}
+  /* The search in progress: the count over a thin bar, then placeholders shaped like cards. */
+  .prog{margin-top:10px}
+  .prog .pt{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:13px;font-weight:700;color:var(--ink2)}
+  .prog .pt b{font-size:12.5px;font-weight:800;color:var(--ink);white-space:nowrap}
+  .prog .pb{height:4px;margin-top:6px;border-radius:2px;background:var(--soft2);overflow:hidden}
+  .prog .pb i{display:block;height:100%;border-radius:2px;background:var(--ink)}
+  .sk{margin-top:8px;padding:11px 12px 10px;border-radius:16px;background:var(--soft)}
+  .sk i{display:block;height:12px;border-radius:6px;background:linear-gradient(90deg,var(--soft2) 30%,#f7f8fb 50%,var(--soft2) 70%);background-size:300% 100%;animation:sk 1.4s ease-in-out var(--skd,0s) infinite}
+  .sk .a,.sk .b{display:flex;align-items:center;gap:8px}
+  .sk .a{height:28px}
+  .sk .b{height:40px;margin-top:8px}
+  .sk .a i:nth-child(1){width:24px;height:24px;border-radius:50%}
+  .sk .a i:nth-child(2){width:88px;height:18px}
+  .sk .a i:nth-child(3){width:68px;height:22px;border-radius:999px}
+  .sk .a i:nth-child(4){width:48px;margin-inline-start:auto}
+  .sk .b i:nth-child(1){width:46%}
+  .sk .b i:nth-child(2){width:76px;height:40px;border-radius:10px;margin-inline-start:auto}
+  @keyframes sk{from{background-position:100% 0}to{background-position:0 0}}
+  /* The other service, on one row; it becomes the main answer (.hero) when it is the cheaper way to go. */
+  .peer{display:flex;align-items:center;gap:10px;margin-top:8px;min-height:44px;padding:4px 4px 4px 0;border-bottom:1px solid var(--line)}
+  .peer .pnm{flex:none;font-size:13px;font-weight:700;color:var(--ink2)}
+  .pp{font-size:15px;font-weight:800;white-space:nowrap}
+  .peer .sp{flex:1}
+  .ps{flex:1;min-width:0;font-size:12.5px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .peer .spin{width:14px;height:14px}
+  .pgo{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;padding:0 12px;border-radius:10px;background:var(--soft);color:var(--ink);font-size:12.5px;font-weight:800;white-space:nowrap;flex:none}
   .pgo:hover{background:var(--soft2)}
-  .peer.good .pgo{background:var(--ink);color:#fff}
-  .peer.good .pgo svg{color:var(--lime)}
   .pgo svg{width:14px;height:14px}
-  .peer.ask{display:block}
-  .pq{font-size:14px;font-weight:800;line-height:1.5}
-  .peer.ask .ps{margin-top:2px}
-  .pbtns{display:flex;gap:8px;margin-top:10px}
-  .pbtns .pgo{flex:1;justify-content:center}
   .pgo.main{background:var(--ink);color:#fff}
-  .peer-off{display:block;margin-top:8px;min-height:40px;padding:0 4px;font-size:13px;font-weight:700;color:var(--mute);text-decoration:underline;text-decoration-thickness:1.5px;text-underline-offset:3px}
-  .peer-off:hover{color:var(--ink)}
+  .pgo.main svg{color:var(--lime)}
+  .peer.ask{padding-block:8px}
+  .peer.ask .pq{flex:1;min-width:0}
+  .peer.ask .pq b{display:block;font-size:13.5px;font-weight:800}
+  .peer.ask .pq small{display:block;font-size:12px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .peer.hero{margin-top:10px;padding:10px 10px 10px 12px;border:0;border-radius:16px;background:var(--lime0);box-shadow:inset 0 0 0 1.5px var(--lime)}
+  .peer.hero .hl{flex:1;min-width:0}
+  .peer.hero .hn{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;font-size:13.5px;font-weight:800;color:var(--ink)}
+  .peer.hero .df.dn{background:#fff;box-shadow:inset 0 0 0 1px rgba(63,98,18,.18)}
+  .peer.hero .pp{display:block;margin-top:2px;font-size:20px;font-weight:900;line-height:1.4}
+  .peer.hero .pp small{font-size:12px;font-weight:600;color:var(--mute);margin-inline-start:3px}
+  .peer.hero .pgo{min-height:44px;padding:0 14px;font-size:13.5px}
 
-  .card{display:block;width:100%;margin-top:8px;padding:11px 12px 10px;border-radius:16px;background:var(--soft);border:1.5px solid transparent;cursor:pointer;transition:background .15s,border-color .15s,box-shadow .2s}
-  .card:hover{background:var(--soft2)}
+  .card{display:flex;align-items:center;gap:4px;width:100%;margin-top:8px;padding:10px 8px 10px 12px;border-radius:16px;background:#fff;border:1.5px solid var(--line);cursor:pointer;transition:background .15s,border-color .15s,box-shadow .2s}
+  .card:hover{border-color:#cfd3dd}
   .card.sel{background:#fff;border-color:var(--ink);box-shadow:0 8px 18px -10px rgba(15,18,40,.35)}
-  .c1{display:flex;align-items:center;gap:10px;width:100%;border-radius:10px}
-  .n{width:26px;height:26px;flex:none;display:grid;place-items:center;border-radius:50%;border:2px solid var(--ink);background:#fff;font-size:13px;font-weight:800;line-height:1}
+  .cb{display:flex;align-items:center;gap:10px;flex:1;min-width:0;text-align:start;border-radius:10px}
+  .ct{display:block;flex:1;min-width:0;overflow:hidden}
+  .n{width:24px;height:24px;flex:none;display:grid;place-items:center;border-radius:50%;border:2px solid var(--ink);background:#fff;font-size:12px;font-weight:800;line-height:1}
   .card.sel .n{background:var(--lime)}
-  .sv{flex:1;min-width:0;font-size:16.5px;font-weight:800;color:var(--leaf);letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .sv span{background:linear-gradient(transparent 56%,var(--lime) 56%,var(--lime) 90%,transparent 90%);padding:0 2px;-webkit-box-decoration-break:clone;box-decoration-break:clone}
-  .wk{display:flex;align-items:center;gap:4px;flex:none;font-size:13px;font-weight:800;color:var(--ink)}
-  .wk svg{width:15px;height:15px}
-  .c2{display:flex;align-items:center;gap:6px;margin-top:5px;padding-inline-start:36px;font-size:13px;color:var(--ink2);min-width:0}
-  .c2 svg{width:14px;height:14px;flex:none;color:var(--ink)}
-  .c2 .pl{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .c2 .pl b{font-weight:700;color:var(--ink)}
-  .tag{flex:none;font-size:11px;font-weight:700;color:var(--mute)}
-  .c3{display:flex;align-items:center;gap:6px;margin-top:9px;padding-top:9px;border-top:1px solid rgba(15,18,40,.07)}
-  .meta{flex:1;min-width:0;font-size:12.5px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .meta b{color:var(--ink);font-weight:700}
-  .trip{display:block;margin-top:1px;font-size:11.5px;font-weight:700;overflow:hidden;text-overflow:ellipsis}
+  .l1{display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px}
+  .pr{flex:none;font-size:17px;font-weight:900;letter-spacing:-.01em;white-space:nowrap}
+  .pr small{font-size:12px;font-weight:600;color:var(--mute);margin-inline-start:3px}
+  .df{flex:none;display:inline-flex;align-items:center;height:22px;padding:0 9px;border-radius:999px;font-size:11.5px;font-weight:800;line-height:1;white-space:nowrap;background:var(--soft2);color:var(--ink2)}
+  .df.dn{background:#e4f4ad;color:var(--leaf)}
+  .df svg{width:13px;height:13px;flex:none;stroke-width:2.6;margin-inline-end:3px}
+  .vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .l2{display:flex;align-items:center;gap:5px;margin-top:3px;font-size:12px;color:var(--mute);white-space:nowrap;overflow:hidden}
+  .wk{display:inline-flex;align-items:center;gap:3px;flex:none;font-weight:700;color:var(--ink2)}
+  .wk svg{width:13px;height:13px}
+  .l2 b{flex:none;font-weight:700;color:var(--ink2)}
+  .l2 .pl{min-width:0;overflow:hidden;text-overflow:ellipsis}
+  .trip{display:block;margin-top:1px;font-size:11.5px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .trip.up{color:var(--leaf)}
   .trip.dn{color:var(--warnI)}
+  .card .x,.peer .x{display:grid;place-items:center;width:40px;height:40px;flex:none;border-radius:10px;color:var(--mute)}
+  .card.sel .l2{display:block;white-space:normal;line-height:1.6}
+  .card.sel .l2 > *{margin-inline-end:4px}
+  .card .x:hover,.peer .x:hover{background:rgba(15,18,40,.06);color:var(--ink)}
+  .card .x svg,.peer .x svg{width:16px;height:16px}
+  .peer.ask .x{margin-inline-start:-6px}
   .go{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;padding:0 12px;border-radius:10px;font-size:13px;font-weight:800;background:var(--ink);color:#fff;flex:none;white-space:nowrap}
   .go svg{width:14px;height:14px;color:var(--lime)}
   .nb{min-height:40px;padding:0 10px;border-radius:10px;font-size:12.5px;font-weight:700;color:var(--mute);flex:none;white-space:nowrap}
   .nb:hover{background:rgba(15,18,40,.06);color:var(--ink)}
-  .foot{display:flex;align-items:center;gap:8px;margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
+  .pguide{margin-top:14px}
+  .foot{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+  .foot .acts{display:flex;gap:8px}
+  .foot .acts .pgo{flex:1}
   .tb{display:inline-flex;align-items:center;gap:6px;min-height:34px;padding:0 10px;margin-inline-start:-10px;border-radius:10px;font-size:13px;font-weight:800;color:var(--ink)}
   .tb:hover{background:var(--soft)}
   .tb svg{width:16px;height:16px}
-  .foot .fine{margin:0;flex:1}
+  .foot .fine{margin:10px 0 0}
   .ptitle{font-size:16px;font-weight:800;margin:2px 0 -4px}
   .psec{font-size:14px;font-weight:800;color:var(--ink);margin:18px 0 0;padding-top:12px;border-top:1px solid var(--line)}
   .ptitle + .psec{border-top:0;padding-top:0;margin-top:12px}
@@ -1253,9 +1319,6 @@
   .tg.on{background:var(--ink)}
   .tg.on i{inset-inline-start:21px}
   .ic.on{background:var(--soft)}
-  .run{display:flex;align-items:center;gap:10px;padding:6px 0 2px}
-  .run b{font-size:14px}
-  .run small{display:block;font-size:12px;color:var(--mute)}
 
   .pill{position:fixed;top:calc(var(--sheet,50vh) - 58px);left:10px;z-index:2147483000;display:flex;align-items:center;gap:9px;max-width:calc(100vw - 20px);min-height:44px;
     padding-inline-start:6px;padding-inline-end:16px;border-radius:999px;background:var(--ink);color:#fff;font-size:14px;font-weight:800;white-space:nowrap;
@@ -1289,11 +1352,11 @@
   .ab .msg{display:flex;align-items:center;gap:10px;margin-top:7px;font-size:15px;font-weight:700;line-height:1.55}
   .ab .msg b{color:var(--lime)}
   .ab .sub{margin-top:3px;font-size:12.5px;color:#b8bdd0}
-  .ab .big{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px;margin-top:6px}
+  .ab .big{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;margin-top:6px}
   .ab .big b{font-size:21px;font-weight:800;letter-spacing:-.01em}
-  .dl{font-size:12.5px;font-weight:800;border-radius:999px;padding:1px 9px}
-  .dl.dn{background:var(--lime);color:var(--ink)}
-  .dl.up{background:rgba(253,162,155,.16);color:#fdb4ad}
+  .ab .df{background:rgba(255,255,255,.12);color:#e4e7f1}
+  .ab .df.dn{background:var(--lime);color:var(--ink)}
+  .ab .sub .wk{display:inline-flex;align-items:center;gap:3px;color:#e4e7f1;font-weight:700}
   .ab .acts{display:flex;gap:8px;margin-top:12px}
   .ab .go{flex:1;min-height:40px;background:var(--lime);color:var(--ink)}
   .ab .go svg{color:var(--ink)}
@@ -1354,7 +1417,7 @@
   .il li + li{border-top:1px solid rgba(255,255,255,.08)}
   .il i{width:32px;height:32px;flex:none;display:grid;place-items:center;border-radius:50%;border:1.5px solid rgba(197,240,74,.55);color:var(--lime)}
   .il i svg{width:16px;height:16px}
-  .iact{flex:none;display:flex;flex-direction:column;gap:6px;padding-top:16px}
+  .iact{flex:none;display:flex;flex-direction:column;gap:6px;padding-top:16px;min-height:141px}
   .iact .dots{flex:none;justify-content:center;margin-bottom:10px}
   .io .dots i{background:rgba(255,255,255,.2)}
   .io .dots i.on{background:var(--lime)}
@@ -1374,8 +1437,14 @@
     .grab i{width:40px;height:4px;border-radius:2px;background:#d3d6df}
     .hd{padding-top:0}
     .bd{padding-bottom:16px}
-    .card{padding:12px 13px 11px}
-    .sv{font-size:17px}
+  }
+  /* Narrow phones: the fare unit is already on the price above, so the card drops it to keep one row. */
+  @media(max-width:400px){
+    .pr small{display:none}
+  }
+  @media(max-width:360px){
+    .go{padding:0 10px}
+    .card .x{width:32px}
   }
   @keyframes sheet{from{transform:translateY(48px)}}
   @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
@@ -1552,8 +1621,7 @@
     const pick = cats || sw ? `<div class="lbl">مقایسه با</div>${cats}${sw}` : '';
     return `<div class="lbl">تا کجا حاضری پیاده بری؟</div>
       ${budgetRows()}
-      ${pick}
-      <div class="fine">${ICON.shield}<span>${secsText()} طول می‌کشه. فقط قیمت می‌پرسه؛ سفری ثبت نمی‌شه.</span></div>`;
+      ${pick}`;
   }
   const secsText = () => `${fa(depth().secs[0])} تا ${fa(depth().secs[1])} ثانیه`;
   // The walking-distance rows, shared by the search setup and the settings view.
@@ -1572,9 +1640,12 @@
       <div class="lbl">تا کجا حاضری پیاده بری؟</div>${budgetRows()}`;
     h += `<div class="lbl">عمق جستجو</div><div class="seg" role="group" aria-label="عمق جستجو">${Object.keys(DEPTH).map((k) => `<button class="${settings.depth === k ? 'on' : ''}" data-a="depth" data-k="${k}" aria-pressed="${settings.depth === k}">${DEPTH[k].label}</button>`).join('')}</div>
       <div class="fine">${ICON.clock}<span>تا ${fa(d.max)} استعلام، حدود ${secsText()}. ${settings.depth === 'quick' ? 'نقطه‌های کمتری بررسی می‌شه.' : 'بیشترین شانس برای قیمت ارزون‌تر.'}</span></div>`;
+    h += `<div class="lbl">کدوم نقطه‌های ارزون‌تر رو نشون بدم؟</div><div class="seg" role="group" aria-label="کدوم نقطه‌های ارزون‌تر رو نشون بدم">${Object.keys(WORTH_LABEL).map((k) => `<button class="${settings.worth === k ? 'on' : ''}" data-a="worth" data-k="${k}" aria-pressed="${settings.worth === k}">${WORTH_LABEL[k]}</button>`).join('')}</div>
+      <div class="fine">${ICON.info}<span>${WORTH_NOTE[settings.worth]}</span></div>`;
     h += sw('auto', settings.auto, 'جستجوی خودکار', 'وقتی مسیر رو تأیید کردی، خودش می‌گرده.');
     if (!NO_PEER) h += sw('peerSet', settings.peer === 'on', `قیمت ${PEER_NAME} هم بیاد`, `با حساب خودت توی ${PEER_NAME} قیمت همین مسیر رو می‌پرسه.`);
     h += `<div class="fine">${ICON.shield}<span>برای امنیت حسابت، تعداد جستجوها در هر ساعت محدوده؛ جستجوی خودکار هم همین محدودیت رو داره.</span></div>`;
+    h += `<button class="tb pguide" data-a="guide">${ICON.help}راهنمای یه‌قدم</button>`;
     return h;
   }
   const runButton = () => `<button class="btn" data-a="run" ${state.route ? '' : 'disabled'}>پیدا کن${ICON.next}</button>`;
@@ -1590,14 +1661,14 @@
     if (d == null || Math.abs(d) < 2) return '';
     return `<span class="trip ${d < 0 ? 'up' : 'dn'}">سفر ${fa(Math.abs(d))} دقیقه ${d < 0 ? 'کوتاه‌تر' : 'طولانی‌تر'}</span>`;
   }
+  // Two lines: the final price with the saving, then the walk and where it is. Dismiss is a small cross, apply the button.
   function cardHTML(k, i) {
-    const c = k.c, sel = c === state.selected ? ' sel' : '';
-    // the card is a group; its first row is the button that shows the point on the map, next to dismiss and apply
-    return `<div class="card${sel}" data-a="pick" data-k="${esc(c.id)}" role="group" aria-label="پیشنهاد ${fa(i + 1)}">
-      <button class="c1" data-a="pick" data-k="${esc(c.id)}" aria-pressed="${c === state.selected}"><span class="n">${fa(i + 1)}</span><span class="sv"><span>${toman(k.saving)} ارزون‌تر</span></span><span class="wk">${ICON.walk}${fa(c.walk)} متر</span></button>
-      <div class="c2">${KIND_ICON[c.kind]}<span class="pl"><b>${KIND(c.kind)}:</b> ${esc(placeShort(c))}</span><span class="tag">${TAG[k.tag]}</span></div>
-      <div class="c3"><span class="meta"><b>${toman(k.price)}</b>${tripText(c)}</span>
-        <button class="nb" data-a="dismiss" data-k="${esc(c.id)}" title="این پیشنهاد رو نشون نده">نمی‌رم</button><button class="go" data-a="apply" data-k="${esc(c.id)}">اعمال${ICON.next}</button></div>
+    const c = k.c, on = c === state.selected, id = esc(c.id);
+    return `<div class="card${on ? ' sel' : ''}" data-a="pick" data-k="${id}" role="group" aria-label="پیشنهاد ${fa(i + 1)}">
+      <button class="cb" data-a="pick" data-k="${id}" aria-pressed="${on}"><span class="n">${fa(i + 1)}</span><span class="ct">
+        <span class="l1"><span class="pr">${fa(Math.round(k.price / 10))}<small>تومان</small></span>${delta(k.saving)}</span>
+        <span class="l2"><span class="wk">${ICON.walk}${fa(c.walk)} متر</span><span aria-hidden="true">·</span><b>${KIND(c.kind)}:</b><span class="pl">${esc(placeShort(c))}</span></span>${tripText(c)}</span></button>
+      <button class="x" data-a="dismiss" data-k="${id}" aria-label="نمی‌رم" title="این پیشنهاد رو نشون نده">${ICON.close}</button><button class="go" data-a="apply" data-k="${id}">اعمال${ICON.next}</button>
     </div>`;
   }
 
@@ -1619,84 +1690,115 @@
     return TAPSI || state.applied ? q.prices[s] : null;
   }
 
-  // This service's own car price for the open route, to compare with the other service's.
-  function ownCarPrice() {
-    const r = state.result;
-    if (r && r.base && resultFresh() && C.priceOf(r.base, 1)) return livePrice(1) || C.priceOf(r.base, 1);
+  // The quoted price of service s for the open route, before any search.
+  function quotedPrice(s) {
     const q = state.snapp;
-    return q && q.prices && q.prices[1] && (!TAPSI || (state.route && q.key === routeKey(state.route))) ? q.prices[1] : null;
+    return q && q.prices && q.prices[s] && (!TAPSI || (state.route && q.key === routeKey(state.route))) ? q.prices[s] : null;
   }
-  function peerHTML() {
+  const nowHTML = (p) => (p ? `<div class="now"><div class="base"><small>قیمت الان</small><b>${toman(p)}</b></div></div>` : '');
+  // This service's price as the panel shows it as the current price: the result's on the result screen (live when the page
+  // re-quotes), otherwise the page's latest quote. The other service is compared with this same number.
+  function ownPrice() {
+    const r = state.result, s = sid();
+    const p = r && r.base && (!state.setup || state.running) ? livePrice(s) || C.priceOf(r.base, s)
+      : quotedPrice(s) || (r && r.base && resultFresh() ? C.priceOf(r.base, s) : null);
+    return isFinite(p) && p > 0 ? p : null;
+  }
+  // The other service's price for this route, when it beats every card here: then it is the answer, not a footnote.
+  // No walking is involved, so any real saving counts.
+  function peerWins(cs) {
+    const p = state.peer, own = ownPrice();
+    if (NO_PEER || settings.peer !== 'on' || !p || p.status !== 'ok' || !own || !state.route || p.key !== routeKey(state.route)) return false;
+    if (own - p.price < C.MIN_SAVING) return false;
+    return !cs.length || cs.every((k) => p.price < k.price);
+  }
+  // How one price compares with another. Cards and the other service use this same chip.
+  // A falling line and the amount; the words stay for screen readers only. d > 0 means cheaper.
+  const delta = (d) => (Math.abs(d) < C.MIN_SAVING ? '<span class="df">هم‌قیمت</span>'
+    : `<span class="df${d > 0 ? ' dn' : ''}">${d > 0 ? ICON.fall : ICON.rise}${fa(Math.round(Math.abs(d) / 10))}<span class="vh"> تومان ${d > 0 ? 'ارزون‌تر' : 'گرون‌تر'}</span></span>`);
+  // mode: 'setup' before a search, 'row' under the result, 'hero' when it wins. Cheaper before a search leads too.
+  function peerHTML(mode) {
     const p = state.peer;
-    if (NO_PEER || cat() !== CAR || !state.route || !signedIn()) return '';
+    if (NO_PEER || state.running || cat() !== CAR || !state.route || !signedIn() || settings.peer === 'off') return '';
     // Asking the other service uses the rider's account there, so it starts only after a yes, which is remembered.
-    if (settings.peer === 'off') return `<button class="peer-off" data-a="peerOn">قیمت ${PEER_NAME} رو هم بگیر</button>`;
     if (settings.peer !== 'on') {
-      return `<div class="peer ask" role="group" aria-label="مقایسه با ${PEER_NAME}"><div class="pq">قیمت همین مسیر رو از ${PEER_NAME} هم بگیرم؟</div>
-        <div class="ps">با حساب خودت توی ${PEER_NAME} می‌پرسم و کنار قیمت ${NAME} می‌ذارم. فقط قیمت می‌پرسه؛ سفری ثبت نمی‌شه.</div>
-        <div class="pbtns"><button class="pgo main" data-a="peerOn">بگیر</button><button class="pgo" data-a="peerOff">نه، لازم نیست</button></div></div>`;
+      return `<div class="peer ask" role="group" aria-label="مقایسه با ${PEER_NAME}"><span class="pq"><b>مقایسه با ${PEER_NAME}</b><small>قیمت همین مسیر، با حساب خودت</small></span>
+        <button class="pgo main" data-a="peerOn">مقایسه کن</button><button class="x" data-a="peerOff" aria-label="نه، لازم نیست" title="نه، لازم نیست">${ICON.close}</button></div>`;
     }
     if (!p || p.key !== routeKey(state.route)) return '';
-    const go = `<button class="pgo" data-a="peerOpen" title="${PEER_NAME} رو با همین مسیر باز کن" aria-label="باز کردن ${PEER_NAME} با همین مسیر">برو به ${PEER_NAME}${ICON.next}</button>`;
-    const again = `<button class="lnk" data-a="peerRefresh">دوباره</button>`;
-    const head = (extra) => `<div class="pt"><span>${PEER_NAME}، همین مسیر</span>${extra || ''}</div>`;
-    const card = (cls, main, aside) => `<div class="peer${cls}"><div class="pm">${main}</div>${aside || ''}</div>`;
-    if (p.status === 'loading') return card('', `${head('<span class="spin"></span>')}<div class="ps">در حال گرفتن قیمت…</div>`);
-    if (p.status === 'auth') return card('', `${head()}<div class="ps">وارد حساب ${PEER_NAME} نیستی. وارد شو تا قیمتش رو ببینی.</div>`, go);
-    if (p.status === 'closed' && p.why === 'unreachable') return card('', `${head()}<div class="ps">${PEER_NAME} بازه ولی جواب نمی‌ده. اون تب رو یه بار رفرش کن. ${again}</div>`);
-    if (p.status === 'closed') return card('', `${head()}<div class="ps">${PEER_NAME} باز نیست. ${again}</div>`, go);
-    if (p.status !== 'ok') return card('', `${head()}<div class="ps">قیمتی برنگشت. ${again}</div>`, go);
-    const own = ownCarPrice(), diff = own ? own - p.price : 0;
-    let verdict = '', cheaper = false;
-    if (own) {
-      if (Math.abs(diff) >= C.MIN_SAVING) { cheaper = diff > 0; verdict = `${fa(Math.round(Math.abs(diff) / 10))} ${diff > 0 ? 'ارزون‌تر' : 'گرون‌تر'}`; } else verdict = 'هم‌قیمت';
+    const own = ownPrice(), diff = p.status === 'ok' && own ? own - p.price : 0;
+    const open = (label, main) => `<button class="pgo${main ? ' main' : ''}" data-a="peerOpen" aria-label="باز کردن ${PEER_NAME} با همین مسیر">${label}${ICON.next}</button>`;
+    const row = (body, aside) => `<div class="peer" role="group" aria-label="${PEER_NAME}، همین مسیر">${body}<span class="sp"></span>${aside}</div>`;
+    if (p.status === 'loading') return slim('', `قیمت ${PEER_NAME} رو می‌گیرم…`, '<span class="spin"></span>');
+    if (p.status === 'auth') return row(`<span class="ps">وارد ${PEER_NAME} نشدی.</span>`, open(`ورود به ${PEER_NAME}`));
+    if (p.status === 'closed') return row(`<span class="ps">${p.why === 'unreachable' ? `${PEER_NAME} جواب نداد.` : `${PEER_NAME} باز نیست.`}</span>`, open(`باز کردن ${PEER_NAME}`));
+    if (p.status !== 'ok') return row(`<span class="ps">${PEER_NAME} قیمتی نداد.</span>`, `<button class="pgo" data-a="peerRefresh">دوباره بپرس</button>`);
+    if (mode === 'hero' || (mode === 'setup' && diff >= C.MIN_SAVING)) {
+      return `<div class="peer hero" role="group" aria-label="${PEER_NAME} ارزون‌تره"><div class="hl"><span class="hn">قیمت ${PEER_NAME}${delta(diff)}</span>
+        <b class="pp">${fa(Math.round(p.price / 10))}<small>تومان</small></b></div>${open(`با ${PEER_NAME} برو`, true)}</div>`;
     }
-    const refresh = `<button class="rf" data-a="peerRefresh" title="قیمت ${PEER_NAME} رو دوباره بگیر" aria-label="تازه‌سازی قیمت ${PEER_NAME}">${ICON.again}</button>`;
-    return card(cheaper ? ' good' : '', `${head(refresh)}<div class="pr"><b class="pp">${toman(p.price)}</b>${verdict ? `<span class="pv">${verdict}</span>` : ''}</div>`, go);
+    // dearer or the same: the same row; the rider may still prefer the other service
+    return row(`<span class="pnm">${PEER_NAME}</span><b class="pp">${fa(Math.round(p.price / 10))}</b>${own ? delta(diff) : ''}`, open(`با ${PEER_NAME} برو`));
   }
 
+  // Why the cards may no longer hold, the most important reason only. No search starts by itself: each one counts
+  // toward the rider's limits, so the dock offers it instead.
+  function staleText() {
+    const r = state.result;
+    if (!r || !r.base || state.running || state.applied) return '';
+    if (priceMoved()) return `قیمت الان ${toman(livePrice(sid()))} شده؛ پیشنهادها قدیمی‌ان.`;
+    if (r.drift && Math.abs(r.drift) >= C.MIN_SAVING) return `قیمت وسط جستجو ${toman(Math.abs(r.drift))} ${r.drift > 0 ? 'گرون' : 'ارزون'} شد.`;
+    const age = Math.floor((Date.now() - r.at) / 60000);
+    return age >= 5 ? `این قیمت‌ها مال ${fa(age)} دقیقه پیشن.` : '';
+  }
+  const slim = (kind, html, icon) => `<div class="slim ${kind}">${icon || ICON.info}<span>${html}</span></div>`;
   function resultHTML() {
     const r = state.result, s = sid();
     let h = '';
     const bp = C.priceOf(r.base, s);
     const live = livePrice(s);
-    const age = state.running ? 0 : Math.floor((Date.now() - r.at) / 60000);
     const sw = serviceSwitch(r.base.prices, r.names);
+    const cs = state.applied && live ? [] : C.cards(r, s, 3, cardRule());
+    const hero = !state.running && peerWins(cs);
     h += `<div class="now">${sw}<div class="base"><small>قیمت الان</small><b>${toman(live || bp)}</b></div></div>`;
-    h += peerHTML(); // the other service's price sits right under the price rows it is compared with
+    h += peerHTML(hero ? 'hero' : 'row'); // the other service's price sits right under the price it is compared with
     if (state.applied && live) {
       // the search described the route before the change; what matters now is the live price of the applied point
       const saved = bp - live;
-      h += note('ok', `<b>اعمال شد.</b> قیمت الان ${toman(live)}، قبل از اعمال ${toman(bp)} بود${saved >= C.MIN_SAVING ? ` (${toman(saved)} ارزون‌تر)` : ''}.${TAPSI ? ' این قیمت زنده‌ست.' : ''} <button class="lnk" data-a="run">دوباره بگرد</button>`, ICON.check);
+      h += slim('', `اعمال شد${saved >= C.MIN_SAVING ? `؛ ${toman(saved)} کمتر از قبل` : ''}.`, ICON.check);
       return h;
     }
-    if (priceMoved()) {
-      h += note('w', `قیمت ${NAME} عوض شده: موقع جستجو ${toman(bp)} بود، الان ${toman(live)}. صرفه کارت‌ها با قیمت قبلی حساب شده. <button class="lnk" data-a="run">دوباره بگرد</button>`, ICON.alert);
-    }
-    if (age >= 5) h += note('w', `این قیمت‌ها مال ${fa(age)} دقیقه پیشه و احتمالاً عوض شده. <button class="lnk" data-a="run">دوباره بگرد</button>`, ICON.clock);
-    else if (age >= 1) h += `<div class="age">قیمت‌ها مال ${fa(age)} دقیقه پیش.</div>`;
-    if (r.drift && Math.abs(r.drift) >= C.MIN_SAVING) {
-      h += note('w', `قیمت ${NAME} وسط جستجو ${toman(Math.abs(r.drift))} ${r.drift > 0 ? 'گرون' : 'ارزون'} شد. <button class="lnk" data-a="run">دوباره بگرد</button>`);
-    }
-    if (r.baseLock && r.twin) {
+    const old = staleText();
+    if (old) h += slim('w', old, ICON.clock);
+    else if (r.baseLock && r.twin && !state.running && !hero) {
       const left = Math.round(r.baseLock.left - (Date.now() - r.baseLock.at) / 1000);
       const now = C.priceOf(r.twin, s);
-      if (left > 0 && now - bp >= C.MIN_SAVING) {
-        h += note('ok', `قیمتت قفل شده و از قیمت لحظه‌ای (${toman(now)}) ارزون‌تره. تا ${fa(Math.ceil(left / 60))} دقیقه دیگه همینه؛ جابجا کردن پین قیمت تازه می‌گیره.`, ICON.lock);
-      } else if (bp - now >= C.MIN_SAVING) {
-        h += note('ok', `قیمت لحظه‌ای از قیمت قفل‌شده‌ات ارزون‌تر شده؛ یه جابجایی کوتاه پین قیمت تازه می‌گیره.`, ICON.lock);
-      }
+      if (left > 0 && now - bp >= C.MIN_SAVING) h += slim('', `قیمتت تا ${fa(Math.ceil(left / 60))} دقیقه قفله و از الان ارزون‌تره.`, ICON.lock);
+      else if (bp - now >= C.MIN_SAVING) h += slim('', 'قیمت الان ارزون‌تره؛ پین رو یه کم جابه‌جا کن.', ICON.lock);
     }
-    if (r.approx.origin || r.approx.dest) h += note('w', 'نقشه خیابان‌ها این‌جا نیومد؛ فاصله‌ها خط هوایی‌ان. قبل از اعمال روی نقشه ببین.');
-    const cs = C.cards(r, s);
+    if (!old && (r.approx.origin || r.approx.dest)) h += slim('w', 'فاصله‌ها خط هوایی‌ان؛ قبل از اعمال روی نقشه ببین.', ICON.alert);
+    // cards the rider's rule held back, opened on request: say why they were hidden and where that is set
+    if (cs.length && showingAll()) h += `<div class="slim">${ICON.info}<span>کمتر از حدیه که توی تنظیمات گذاشتی.</span><button class="pgo sm" data-a="prefs">تنظیمات</button></div>`;
     if (cs.length) h += cs.map(cardHTML).join('');
     else if (!state.running) {
-      const n = r.origins.length + r.dests.length;
       const spread = r.origins.concat(r.dests).filter((c) => isFinite(C.priceOf(c, s))).reduce((m, c) => Math.max(m, Math.abs(C.priceOf(c, s) - bp)), 0);
-      const why = spread < 2 * C.MIN_SAVING ? ' این ساعت قیمت نقاط اطراف تقریباً یکیه؛ ساعت‌های شلوغ معمولاً تفاوت بیشتره.' : '';
-      h += note('ok', `<b>همین‌جا بهترینه.</b> ${fa(n)} نقطه (${reach(r.budgets)}) بررسی شد و هیچ‌کدوم دست‌کم ۱٬۰۰۰ تومان ارزون‌تر نبود.${why}`);
+      // A small saving that did not make a card is still worth naming: the search looked and chose not to bother you.
+      const low = C.bestOf(r.origins.concat(r.dests).filter((c) => !c.dismissed), s);
+      const small = low && bp - C.priceOf(low, s) >= C.MIN_SAVING ? low : null;
+      const sub = small ? `یه نقطه ${toman(bp - C.priceOf(small, s))} ارزون‌تره، با ${fa(small.walk)} متر پیاده‌روی.`
+        : `${fa(r.origins.length + r.dests.length)} نقطه‌ی اطراف رو گشتم.${spread < 2 * C.MIN_SAVING ? ' این ساعت قیمت‌ها تقریباً یکیه.' : ''}`;
+      h += hero ? slim('', 'اطرافت نقطه‌ی ارزون‌تری نبود.', ICON.check)
+        : `<div class="done" role="status"><i class="dic">${ICON.check}</i><div class="dtx"><b>جای خودت بهترینه</b><small>${sub}</small></div>${small ? '<button class="pgo" data-a="showAll">نمایش پیشنهاد</button>' : ''}</div>`;
     }
     return h;
+  }
+  // The search in progress: one line with the count and a bar, then placeholders shaped like the cards that replace
+  // them, so the panel keeps its height when they arrive.
+  function progressHTML(done, total, cards) {
+    const pct = Math.min(1, done / Math.max(1, total)) * 100;
+    const bone = '<div class="sk"><div class="a"><i></i><i></i><i></i><i></i></div><div class="b"><i></i><i></i></div></div>';
+    return `<div class="prog" role="status" aria-live="polite"><div class="pt"><span>نقطه‌های اطراف رو می‌سنجم</span><b>${fa(done)} از ${fa(total)}</b></div>
+      <div class="pb"><i style="width:${pct.toFixed(1)}%"></i></div></div>${cards ? '' : `<div aria-hidden="true" style="--skd:-${(Date.now() % 1400) / 1000}s">${bone.repeat(2)}</div>`}`;
   }
 
   /* ---------------- first run ---------------- */
@@ -1770,22 +1872,22 @@
           <rect x="20" y="130" width="280" height="32" rx="12" fill="#15192e"/>${T(168, 151, 'پیدا کن', 13.5, 800, '#fff')}<path d="M138 146h-12m5-5-5 5 5 5" fill="none" stroke="#c5f04a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`;
       } },
     { t: 'پیشنهادها رو مقایسه کن',
-      d: 'هر کارت می‌گه چقدر ارزون‌تر، چند متر پیاده و کجا. همون شماره روی نقشه هم هست و خط‌چین، راه پیاده‌روی رو نشون می‌ده.',
+      d: 'هر کارت قیمت نهایی رو می‌گه و این‌که چقدر ارزون‌تره، با چند متر پیاده و کجا. همون شماره روی نقشه هم هست و خط‌چین، راه پیاده‌روی رو نشون می‌ده.',
       art: () => `${MAPBG}<circle cx="60" cy="80" r="6" fill="#94a3b8" stroke="#fff" stroke-width="2"/><circle cx="262" cy="80" r="6" fill="#dc2626" stroke="#fff" stroke-width="2"/><circle cx="108" cy="122" r="6" fill="#dc2626" stroke="#fff" stroke-width="2"/><circle cx="220" cy="128" r="6" fill="#94a3b8" stroke="#fff" stroke-width="2"/>
         <path d="M200 80H160" stroke="#15192e" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="0.5 7"/>${SNAPPIN(200, 80)}
         <circle cx="148" cy="80" r="13" fill="#c5f04a" stroke="#15192e" stroke-width="2.5"/>${T(148, 85, fa(1), 13, 800, '#15192e')}<circle cx="246" cy="36" r="12" fill="#fff" stroke="#15192e" stroke-width="2.5"/>${T(246, 41, fa(2), 12.5, 800, '#15192e')}
         <rect x="10" y="140" width="300" height="24" rx="12" fill="#fff"/><circle cx="296" cy="152" r="5" fill="#65a30d"/>${T(287, 156, 'ارزون‌تر', 11, 700, '#3a4058', 'end')}<circle cx="196" cy="152" r="5" fill="#dc2626"/>${T(187, 156, 'گرون‌تر', 11, 700, '#3a4058', 'end')}<circle cx="100" cy="152" r="5" fill="#94a3b8"/>${T(91, 156, 'فرقی نداره', 11, 700, '#3a4058', 'end')}` },
     { peer: true, t: `قیمت ${PEER_NAME} رو هم ببین`,
-      d: `اگه اجازه بدی، یه‌قدم قیمت همین مسیر رو از ${PEER_NAME} هم می‌گیره و کنار قیمت ${NAME} می‌ذاره. «برو به ${PEER_NAME}» همون مسیر رو اون‌جا باز می‌کنه.`,
+      d: `با «مقایسه کن»، یه‌قدم قیمت همین مسیر رو از ${PEER_NAME} هم می‌گیره و کنار قیمت ${NAME} می‌ذاره. «با ${PEER_NAME} برو» همون مسیر رو اون‌جا باز می‌کنه.`,
       // the card the panel shows: label, price, how much cheaper or dearer, and the button that opens the other service
       art: () => `<rect width="320" height="170" fill="#f2f3f7"/>
         <rect x="16" y="40" width="288" height="90" rx="16" fill="#f6fbe4" stroke="#c5f04a" stroke-width="2"/>
-        ${RT(292, 64, PEER_NAME + '، همین مسیر', 12, 700, '#636982')}
-        ${RT(292, 92, toman(1820000), 17, 800, '#15192e')}
-        <rect x="194" y="102" width="98" height="22" rx="11" fill="#c5f04a"/>${RT(283, 117, fa(37000) + ' ارزون‌تر', 10.5, 800, '#15192e')}
-        <rect x="30" y="63" width="104" height="44" rx="13" fill="#15192e"/>${T(82, 90, 'برو به ' + PEER_NAME, 13, 800, '#fff')}` },
+        ${RT(292, 70, 'قیمت ' + PEER_NAME, 12.5, 800, '#15192e')}
+        <rect x="160" y="56" width="70" height="20" rx="10" fill="#fff" stroke="#c9d9a6"/><g transform="translate(208 60) scale(.5)" fill="none" stroke="#3f6212" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M22 17h-6M22 17v-6M22 17l-8.5-8.5-5 5L2 7"/></g>${T(186, 70, fa(37000), 10.5, 800, '#3f6212')}
+        ${RT(292, 104, toman(1820000), 17, 900, '#15192e')}
+        <rect x="30" y="63" width="104" height="44" rx="13" fill="#15192e"/>${T(82, 90, 'با ' + PEER_NAME + ' برو', 13, 800, '#fff')}` },
     { t: 'اعمال کن، بعد پیاده برو',
-      d: TAPSI ? 'با «اعمال» همون صفحه با نقطه جدید باز می‌شه و قیمت تازه رو همون‌جا می‌بینی؛ تأیید لازم نیست. پیشنهادی رو نمی‌خوای؟ «نمی‌رم» رو بزن.' : 'با «اعمال» پین می‌ره سر نقطه جدید و خودش تأیید می‌شه. اگه تأیید نشد، روی پین بزن. پیشنهادی رو نمی‌خوای؟ «نمی‌رم» رو بزن.',
+      d: TAPSI ? 'با «اعمال» همون صفحه با نقطه جدید باز می‌شه و قیمت تازه رو همون‌جا می‌بینی؛ تأیید لازم نیست. پیشنهادی رو نمی‌خوای؟ ضربدر کنارش رو بزن.' : 'با «اعمال» پین می‌ره سر نقطه جدید و خودش تأیید می‌شه. اگه تأیید نشد، روی پین بزن. پیشنهادی رو نمی‌خوای؟ ضربدر کنارش رو بزن.',
       art: () => `${MAPBG}<circle class="pulse" cx="160" cy="80" r="30" fill="none" stroke="#c5f04a" stroke-width="3.5"/>${SNAPPIN(160, 80)}
         <g transform="translate(16 12)"><rect width="288" height="32" rx="11" fill="#15192e"/>${T(274, 21, TAPSI ? 'صفحه با نقطه جدید باز می‌شه' : 'پین می‌ره سر نقطه و تأیید می‌شه', 12, 700, '#fff', 'end')}<circle cx="18" cy="16" r="5" fill="#c5f04a"/></g>
         <g transform="translate(174 88) scale(1.7)" fill="none" stroke="#15192e" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M18 11V6a2 2 0 0 0-4 0"/><path d="M14 10V4a2 2 0 0 0-4 0v2"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/></g>` },
@@ -1830,12 +1932,8 @@
 
   function panelHTML() {
     const r = state.result, st = status();
-    let h = `<div class="pn${state.anim ? ' in' : ''}" role="dialog" aria-label="یه‌قدم"><button class="grab" data-a="close" aria-label="جمع کن"><i></i></button><div class="hd">${LOGO}<span class="name">یه‌قدم</span><span class="unoff">غیررسمی</span><span class="sp"></span>
-      ${st && st.spin ? '<span class="spin"></span>' : ''}<button class="ic${state.prefs ? ' on' : ''}" data-a="prefs" title="تنظیمات" aria-label="تنظیمات" aria-pressed="${state.prefs}">${ICON.gear}</button><button class="ic" data-a="guide" title="راهنما" aria-label="راهنما">${ICON.help}</button><button class="ic" data-a="close" title="جمع کن" aria-label="جمع کن">${phone() ? ICON.down : ICON.collapse}</button></div>`;
-    if (state.running) {
-      const done = r ? r.requests : 0, total = r && r.planned ? r.planned : depth().max;
-      h += `<div class="bar"><i style="transform:scaleX(${(done / Math.max(1, total)).toFixed(3)})"></i></div>`;
-    }
+    let h = `<div class="pn${state.anim ? ' in' : ''}" role="dialog" aria-label="یه‌قدم"><button class="grab" data-a="close" aria-label="جمع کن"><i></i></button><div class="hd"><span class="name">یه‌قدم</span><span class="unoff">غیررسمی</span><span class="sp"></span>
+      ${st && st.spin ? '<span class="spin"></span>' : ''}<button class="ic${state.prefs ? ' on' : ''}" data-a="prefs" title="تنظیمات و راهنما" aria-label="تنظیمات و راهنما" aria-pressed="${state.prefs}">${ICON.gear}</button>${phone() ? '' : `<button class="ic" data-a="close" title="جمع کن" aria-label="جمع کن">${ICON.collapse}</button>`}</div>`;
     if (state.prefs) {
       return h + `<div class="bd"><div class="ptitle">تنظیمات</div>${prefsHTML()}</div><div class="dock"><button class="btn" data-a="prefs">${ICON.check}تمام</button></div></div>`;
     }
@@ -1844,11 +1942,10 @@
     if (state.compat) h += note('e', ERR.changed);
     if (!signedIn()) h += note('w', `اول توی ${NAME} وارد حسابت شو.`);
     else if (!state.route) h += note('i', `مبدا و مقصد رو توی ${NAME} انتخاب و تأیید کن تا قیمت بیاد؛ بعد همین‌جا ارزون‌ترش می‌کنیم.`);
-    else if (!(r && r.base)) h += peerHTML();
+    else if ((!(r && r.base) || (state.setup && !state.error)) && !state.running) h += nowHTML(ownPrice()) + peerHTML('setup');
     if (state.running) {
-      const done = r ? r.requests : 0, total = r && r.planned ? r.planned : 23;
-      h += `<div class="run" role="status" aria-live="polite"><div><b>بررسی ${fa(done)} از ${fa(total)} نقطه</b><small>${reach(settings.budgets)} پیاده، با حساب خودت</small></div></div>`;
-      if (r && r.base) h += resultHTML();
+      h += r && r.base ? resultHTML() : nowHTML(quotedPrice(sid()));
+      h += progressHTML(r ? r.requests : 0, r && r.planned ? r.planned : depth().max, currentCards().length > 0);
       dock = `<button class="btn ghost" data-a="stop">توقف</button>`;
     } else if (state.error) {
       h += note('e', errText(state.error));
@@ -1857,8 +1954,9 @@
       dock = runButton();
     } else if (r && r.base && !state.setup) {
       h += resultHTML();
-      h += `<div class="foot"><button class="tb" data-a="setup">${ICON.again}جستجوی دوباره</button>
-        <div class="fine">${ICON.hand}<span>قیمت هر نقطه: روی نقشه ${TOUCH ? 'انگشتت رو نگه دار' : 'کلیک راست کن'}.</span></div></div>`;
+      // Searching again is secondary to the cards, so it sits at the end of the list, not in the fixed dock.
+      h += `<div class="foot"><div class="acts"><button class="pgo" data-a="run">${ICON.again}دوباره بگرد</button><button class="pgo" data-a="setup">${ICON.tune}تغییر جستجو</button></div>
+        <div class="fine">${ICON.hand}<span>قیمت هر نقطه‌ی دیگه: روی نقشه ${TOUCH ? 'نگه دار' : 'کلیک راست کن'}.</span></div></div>`;
     } else if (state.route) {
       h += setupHTML();
       dock = runButton();
@@ -1876,9 +1974,8 @@
     if (p.loading) body = `<div class="msg"><span class="spin"></span>دارم قیمت این نقطه رو می‌گیرم…</div>`;
     else if (p.error) body = `<div class="msg">${errText(p.error)}</div>`;
     else {
-      const price = C.priceOf(p, s), ref = p.base ? p.base[s] : NaN, d = price - ref;
-      const delta = isFinite(d) && Math.abs(d) >= 10 ? `<span class="dl ${d < 0 ? 'dn' : 'up'}">${toman(Math.abs(d))} ${d < 0 ? 'ارزون‌تر' : 'گرون‌تر'}</span>` : '';
-      body = `<div class="big"><b>${toman(price)}</b>${delta}</div><div class="sub">حدود ${fa(p.walk)} متر ${p.dir} (خط هوایی)</div>`;
+      const price = C.priceOf(p, s), ref = p.base ? p.base[s] : NaN;
+      body = `<div class="big"><b>${toman(price)}</b>${isFinite(ref - price) ? delta(ref - price) : ''}</div><div class="sub"><span class="wk">${ICON.walk}حدود ${fa(p.walk)} متر</span> · ${p.dir} (خط هوایی)</div>`;
     }
     const canApply = !p.loading && !p.error && p.prices;
     return `<div class="ab" role="status"><div class="top">${ICON.pin}<span>قیمت این نقطه به‌عنوان ${lbl}</span></div>${body}
@@ -1938,7 +2035,7 @@
     else if (a === 'close') { state.sheet = false; emit(); }
     else if (a === 'stop') cancelSearch();
     else if (a === 'peerOn') { settings.peer = 'on'; saveSettings(); state.peer = null; emit(); }
-    else if (a === 'peerOff') { settings.peer = 'off'; saveSettings(); state.peer = null; emit(); }
+    else if (a === 'peerOff') { settings.peer = 'off'; saveSettings(); state.peer = null; notify('از تنظیمات هم می‌شه روشنش کرد.'); }
     else if (a === 'peerRefresh') { refreshPeer(); emit(); }
     else if (a === 'peerOpen') {
       const pts = state.route ? state.route.points : null;
@@ -1948,12 +2045,14 @@
     else if (a === 'prefs') { if (state.prefs) closePrefs(); else openPrefs(); }
     else if (a === 'auto') { settings.auto = !settings.auto; saveSettings(); emit(); }
     else if (a === 'depth') { if (DEPTH[k]) { settings.depth = k; saveSettings(); emit(); } }
+    else if (a === 'worth') { if (WORTH_LABEL[k]) { settings.worth = k; saveSettings(); emit(); drawMap(); } }
     else if (a === 'peerSet') { settings.peer = settings.peer === 'on' ? 'off' : 'on'; saveSettings(); state.peer = null; emit(); }
     else if (a === 'guide') { state.guide = 0; state.prefs = false; emit(); }
     else if (a === 'guideNext') guideGo(1);
     else if (a === 'guidePrev') guideGo(-1);
     else if (a === 'guideSkip' || a === 'guideOut') closeGuide();
     else if (a === 'run') startRun();
+    else if (a === 'showAll') { state.showAll = state.resultKey; const top = currentCards()[0]; state.selected = top ? top.c : null; emit(); drawMap(); }
     else if (a === 'setup') { state.setup = true; emit(); }
     else if (a === 'budget') {
       const [end, v] = k.split(':'), other = end === 'origin' ? 'dest' : 'origin';
@@ -2047,5 +2146,5 @@
     emit();
   }, 1500);
 
-  window.__yeghadamDebug = { state, settings: () => settings, run, findSnappLabel, pinTappable, core: C, allQuoted };
+  window.__yeghadamDebug = { state, settings: () => settings, run, emit, findSnappLabel, pinTappable, core: C, allQuoted };
 })();

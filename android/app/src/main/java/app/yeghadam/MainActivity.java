@@ -396,7 +396,7 @@ public class MainActivity extends Activity {
 
     private static boolean isSharedFlag(String name) {
         return "seenIntro".equals(name) || "seenGuide".equals(name) || "peer".equals(name)
-                || "auto".equals(name) || "depth".equals(name) || "budgets".equals(name);
+                || "auto".equals(name) || "depth".equals(name) || "budgets".equals(name) || "worth".equals(name);
     }
 
     /** Only the values the page script writes for each shared flag; "" clears it. */
@@ -404,6 +404,7 @@ public class MainActivity extends Activity {
         if (value.isEmpty()) return true;
         if ("peer".equals(name)) return "on".equals(value) || "off".equals(value);
         if ("depth".equals(name)) return "quick".equals(value) || "full".equals(value);
+        if ("worth".equals(name)) return "any".equals(value) || "normal".equals(value) || "strict".equals(value);
         if ("budgets".equals(name)) return value.matches("(0|100|200|300):(0|100|200|300)");
         return "1".equals(value);
     }
