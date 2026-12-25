@@ -287,7 +287,7 @@
     }, 1200);
   }
 
-  /* ---------------- Snapp's map (mapbox-gl v1) ---------------- */
+  /* ---------------- the service's map ---------------- */
   function patchMapbox(mb) {
     if (!mb || !mb.Map || mb.Map.prototype.__yeghadam) return;
     const P = mb.Map.prototype;
@@ -303,49 +303,59 @@
       };
     }
   }
-  if (TAPSI) {
-    // Tapsi bundles MapLibre (no global), but its React tree holds the Map in a context value. Each page of the flow
-    // (origin, destination, preview) builds its own map, so look again whenever the current one left the document.
-    const isMap = (o) => o && typeof o === 'object' && typeof o.getCenter === 'function' && typeof o.project === 'function' && typeof o.getContainer === 'function';
-    const findTapsiMap = () => {
-      const el = document.querySelector('.maplibregl-map');
-      if (!el) return null;
-      const fk = Object.keys(el).find((k) => k.startsWith('__reactFiber$'));
-      if (!fk) return null;
-      const seen = new Set();
-      const scan = (o, d) => {
-        if (!o || typeof o !== 'object' || d > 4 || seen.has(o)) return null;
-        seen.add(o);
-        try { if (isMap(o)) return o; } catch (e) { return null; } // an exotic object (revoked Proxy) must not stop the scan
-        let keys;
-        try { keys = Object.keys(o).slice(0, 40); } catch (e) { return null; }
-        for (const k of keys) {
-          let v;
-          try { v = o[k]; } catch (e) { continue; }
-          const m = scan(v, d + 1);
-          if (m) return m;
-        }
-        return null;
-      };
-      let f = el[fk], n = 0;
-      while (f && n++ < 60) {
-        const m = scan(f.memoizedProps, 0) || scan(f.memoizedState, 0);
-        // the context holds a react-map-gl style handle; getMap() returns the MapLibre Map itself
-        let real = null;
-        try { real = m && (typeof m.getMap === 'function' ? m.getMap() : m); if (real && real.getContainer() !== el) real = null; } catch (e) { real = null; }
-        if (real) return real;
-        f = f.return;
+  // Both services bundle their map library (Tapsi MapLibre, Snapp Mapbox GL since its web app v19) and expose no global,
+  // but the page's React tree holds the Map: Tapsi in a context value, Snapp in the state of the component around the
+  // container. Tapsi builds a new map on each page of its flow, so look again whenever the current one left the document.
+  const MAP_BOX = TAPSI ? '.maplibregl-map' : '.mapboxgl-map';
+  const isMap = (o) => o && typeof o === 'object' && typeof o.getCenter === 'function' && typeof o.project === 'function' && typeof o.getContainer === 'function';
+  const fiberOf = (node) => { const k = Object.keys(node).find((x) => x.startsWith('__reactFiber$')); return k ? node[k] : null; };
+  function scanForMap(o, d, seen) {
+    if (!o || typeof o !== 'object' || d > 4 || seen.has(o)) return null;
+    seen.add(o);
+    try { if (isMap(o)) return o; } catch (e) { return null; } // an exotic object (revoked Proxy) must not stop the scan
+    let keys;
+    try { keys = Object.keys(o).slice(0, 40); } catch (e) { return null; }
+    for (const k of keys) {
+      let v;
+      try { v = o[k]; } catch (e) { continue; }
+      const m = scanForMap(v, d + 1, seen);
+      if (m) return m;
+    }
+    return null;
+  }
+  function findMap() {
+    const el = document.querySelector(MAP_BOX);
+    if (!el) return null;
+    // Snapp creates the container itself and puts it inside an element React rendered, so the way in is a parent
+    let f = null;
+    for (let node = el, up = 0; node && !f && up < 6; node = node.parentElement, up++) f = fiberOf(node);
+    const seen = new Set();
+    for (let n = 0; f && n < 60; n++, f = f.return) {
+      const roots = [f.memoizedProps];
+      // a component's hooks are a linked list: start from each one, so the depth limit does not depend on their order
+      let h = f.memoizedState, i = 0;
+      if (h && typeof h === 'object' && 'next' in h) for (; h && i < 60; h = h.next, i++) roots.push(h.memoizedState);
+      else roots.push(h);
+      for (const r of roots) {
+        const m = scanForMap(r, 0, seen);
+        if (!m) continue;
+        // Tapsi's context holds a react-map-gl style handle; getMap() returns the MapLibre Map itself
+        try {
+          const real = typeof m.getMap === 'function' ? m.getMap() : m;
+          if (real && real.getContainer() === el) return real;
+        } catch (e) {}
       }
-      return null;
-    };
-    setInterval(() => {
-      try {
-        if (state.map && document.contains(state.map.getContainer())) return;
-        const m = findTapsiMap();
-        if (m && m !== state.map) { badgeSig = ''; clearBadges(); state.map = m; onMapFound(m); }
-      } catch (e) {}
-    }, 1000);
-  } else {
+    }
+    return null;
+  }
+  setInterval(() => {
+    try {
+      if (state.map && document.contains(state.map.getContainer())) return;
+      const m = findMap();
+      if (m && m !== state.map) { badgeSig = ''; clearBadges(); state.map = m; onMapFound(m); }
+    } catch (e) {}
+  }, 1000);
+  if (!TAPSI) { // Snapp's web app before v19, which a browser may still have cached, has a global mapboxgl
     if (window.mapboxgl) patchMapbox(window.mapboxgl);
     else {
       try {
@@ -556,7 +566,17 @@
   // Snapp keeps no route in its URL. On its start page the pin is the centre of the map and a confirm button (first for the
   // origin, then for the destination) sets it, so a route is placed by moving the map and pressing that button, twice. Only the first and
   // last points are used, as everywhere else here. Tapsi takes the route in its URL and needs none of this.
-  let carry = null; // { points: [origin, destination, second destination?], step, moved, added, t }
+  let carry = null; // { points: [origin, destination, second destination?], step, moved, opened, added, t }
+  let carryTimer = 0; // one chain of steps at a time, also when a second route arrives during the first
+  const nextCarry = (ms) => { clearTimeout(carryTimer); carryTimer = setTimeout(stepCarry, ms); };
+  // Snapp's confirm button takes whatever is under the pin, and it is on screen before the map gets there. True once
+  // the map rests with its centre on the point.
+  function mapRestsOn(p) {
+    const m = state.map;
+    if (!m || m.isMoving()) return false;
+    const c = m.getCenter();
+    return C.distance({ lat: c.lat, lng: c.lng }, p) < 3;
+  }
   const SECOND = 'مقصد دوم';
   const confirmButton = (step) => [...document.querySelectorAll('button')].find((b) => {
     if (!b.getClientRects().length) return false;
@@ -578,12 +598,17 @@
     const list = controls.length ? controls : found;
     return list.length ? list[list.length - 1] : null;
   };
+  // Snapp keeps that control in its ride options sheet, which opens with this button.
+  const optionsButton = () => [...document.querySelectorAll('button')].find((b) => {
+    const t = C.normalizeFa(b.textContent);
+    return b.getClientRects().length && t.length < 30 && t.includes('گزینههای سفر') && !RIDE_ACTION.test(t);
+  }) || null;
   function startCarry(points) {
     if (TAPSI || !validPoints(points)) return;
     // Snapp takes at most two destinations: with more stops keep the first and the last
     const rest = points.slice(1);
     const dests = rest.length > 2 ? [rest[0], rest[rest.length - 1]] : rest;
-    carry = { points: [points[0]].concat(dests).map((p) => ({ lat: +p.lat, lng: +p.lng })), step: 0, moved: false, added: false, t: Date.now() };
+    carry = { points: [points[0]].concat(dests).map((p) => ({ lat: +p.lat, lng: +p.lng })), step: 0, moved: false, opened: false, added: false, t: Date.now() };
     notify('دارم مسیر تپسی رو توی اسنپ می‌ذارم…');
     stepCarry();
   }
@@ -592,35 +617,47 @@
     if (!c) return;
     if (Date.now() - c.t > 90000) {
       carry = null;
-      notify(c.step >= 2 ? 'مقصد دوم رو خودت توی اسنپ اضافه کن.' : 'مسیر خودکار نشست؛ مبدا و مقصد رو توی اسنپ خودت انتخاب کن.');
+      notify(c.step >= 2 ? 'مقصد دوم رو خودت توی اسنپ اضافه کن.' : 'مسیر خودکار ننشست؛ مبدا و مقصد رو توی اسنپ خودت انتخاب کن.');
       return;
     }
-    if (!state.map) { setTimeout(stepCarry, 500); return; }
+    if (!state.map) { nextCarry(500); return; }
     if (c.step === 2 && !c.added) { // the second destination is added with its own control, once the first is confirmed
       const add = addSecondControl();
-      if (!add) { setTimeout(stepCarry, 600); return; }
+      if (!add) {
+        const options = c.opened ? null : optionsButton();
+        if (options) { options.click(); c.opened = true; }
+        nextCarry(600);
+        return;
+      }
       add.click();
       c.added = true;
-      setTimeout(stepCarry, 1200);
+      nextCarry(1200);
       return;
     }
-    if (!c.moved) { // the confirm button only appears once the map has moved
-      moveMapTo(c.points[c.step], 500);
+    const at = c.points[c.step];
+    if (!c.moved) {
+      moveMapTo(at, 500);
       c.moved = true;
-      setTimeout(stepCarry, 1000);
+      nextCarry(1000);
+      return;
+    }
+    if (!mapRestsOn(at)) { // still on its way, or the page moved it (see confirm in enterConfirm): send it again once it stops
+      if (!state.map.isMoving()) c.moved = false;
+      nextCarry(300);
       return;
     }
     const btn = confirmButton(c.step);
-    if (!btn) { setTimeout(stepCarry, 500); return; }
+    if (!btn) { nextCarry(500); return; }
     btn.click();
     c.step++;
     c.moved = false;
     if (c.step >= c.points.length) {
       carry = null;
-      notify('مسیر تپسی توی اسنپ گذاشته شد؛ قیمت‌ها رو ببین.');
+      // the options sheet has a confirm button of its own; it changes the price, so it stays the rider's to press
+      notify(c.opened ? 'مسیر تپسی با مقصد دوم گذاشته شد؛ توی گزینه‌های سفر «تأیید» رو بزن.' : 'مسیر تپسی توی اسنپ گذاشته شد؛ قیمت‌ها رو ببین.');
       return;
     }
-    setTimeout(stepCarry, 1500); // the next step renders after this one is confirmed
+    nextCarry(1500); // the next step renders after this one is confirmed
   }
   window.__yeghadamStartRoute = startCarry; // Android: the app calls this once the page is ready
   // Extension: ask the background for a route waiting for this tab, and take the relay's answer.
@@ -872,7 +909,8 @@
     badges = [];
     if (badgeLayer) { try { badgeLayer.remove(); } catch (e) {} badgeLayer = null; }
   }
-  // Tapsi's MapLibre Marker class is not reachable, so badges are plain elements laid over the map and re-placed on move.
+  // The map library's Marker class is not reachable when the service bundles it, so badges are plain elements laid over
+  // the map and re-placed on move.
   function overlayBadge(map, el, lng, lat) {
     if (!badgeLayer || !badgeLayer.isConnected) {
       badgeLayer = document.createElement('div');
@@ -893,19 +931,19 @@
     return { remove() { try { map.off('move', place); } catch (e) {} el.remove(); } };
   }
   function drawBadges() {
-    const map = state.map, mb = window.mapboxgl;
+    const map = state.map;
     const want = state.result && state.result.base && !state.running && !state.apply && !state.away ? currentCards().map((k, i) => ({ card: k.c, at: k.c.kind === 'both' ? k.c.dest : k.c, n: i + 1 })) : [];
     const sig = want.map((w) => w.card.id + (w.card === state.selected ? '*' : '')).join(',');
     if (sig === badgeSig) return;
     badgeSig = sig;
     clearBadges();
-    if (!map || (!TAPSI && (!mb || !mb.Marker))) return;
+    if (!map) return;
     for (const w of want) {
       const on = w.card === state.selected, el = document.createElement('div');
       el.textContent = fa(w.n);
       el.style.cssText = `width:${on ? 32 : 28}px;height:${on ? 32 : 28}px;border-radius:50%;box-sizing:border-box;border:2.5px solid #15192e;background:${on ? '#c5f04a' : '#fff'};color:#15192e;font:800 ${on ? 15 : 13.5}px/1 ${FONT};display:grid;place-items:center;box-shadow:0 6px 14px -4px rgba(15,18,40,.5);cursor:pointer`;
       el.addEventListener('click', (e) => { e.stopPropagation(); state.selected = w.card; state.sheet = true; state.setup = false; drawMap(); emit(); if (phone()) moveMapTo(w.at, null, true); });
-      badges.push(TAPSI ? overlayBadge(map, el, w.at.lng, w.at.lat) : new mb.Marker({ element: el, anchor: 'bottom', offset: [0, -8] }).setLngLat([w.at.lng, w.at.lat]).addTo(map));
+      badges.push(overlayBadge(map, el, w.at.lng, w.at.lat));
     }
   }
   // lift: centre the point in the part of the map left visible above the phone's bottom sheet. The guided apply
@@ -1016,8 +1054,16 @@
     const step = a.i;
     // If neither automatic way took within a few seconds, ask the rider to tap the pin.
     setTimeout(() => { if (state.apply === a && a.phase === 'confirm' && a.i === step) { a.hint = true; emit(); positionTapHint(); } }, 3500);
-    setTimeout(() => {
+    const confirm = (left) => {
       if (state.apply !== a || a.i !== step) return;
+      // Never confirm a point the map is only passing over. Snapp may also pull the pin to the nearest street once its
+      // lookup of the first position returns; it does that once per move of its own, so sending the map again holds.
+      if (!mapRestsOn(a.steps[step].c)) {
+        if (left <= 0) return; // the manual guide stays
+        if (state.map && !state.map.isMoving()) moveMapTo(a.steps[step].c, 300);
+        setTimeout(() => confirm(left - 1), 500);
+        return;
+      }
       // the last point of a route with a stop is Snapp's second destination, which has a confirm button of its own
       const btn = a.steps[step].kind === 'origin' ? confirmButton(0) : (multiStop() && confirmButton(2)) || confirmButton(1);
       if (btn) { btn.click(); return; }
@@ -1026,7 +1072,8 @@
         const x = rect.left + pt.x, y = rect.top + pt.y, el = document.elementFromPoint(x, y);
         if (pinTappable(el, y, m.getContainer())) tap(el);
       } catch (e) { /* the manual guide stays */ }
-    }, 500);
+    };
+    setTimeout(() => confirm(6), 500);
   }
   // The fallback confirm taps whatever sits at the map's centre, which should be Snapp's pin. Whatever the page shows
   // there, that tap must never land on our own UI, on Snapp's ride sheet, or on a control that requests, cancels or pays

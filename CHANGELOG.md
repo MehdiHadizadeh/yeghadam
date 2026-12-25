@@ -4,6 +4,14 @@ Notable changes per release. The format follows [Keep a Changelog](https://keepa
 
 ## [Unreleased]
 
+## [2.8.1] - 2026-12-25
+
+### Fixed
+- Opening Snapp from Tapsi sets the pickup and the drop-off again. Snapp's web app v19 moved its map library into its own bundle, so Yeghadam no longer found the map; it now finds it the same way it does on Tapsi. This also brings back "apply", the numbers and the walking path on Snapp's map, and the price of a custom point.
+- A point is confirmed on Snapp only once the map rests on it. Snapp now shows its confirm button all the time and may pull the pin to the nearest street, so a slow phone could have confirmed a wrong point; the map is sent back to the point first, and if that does not work the rider is asked to do it.
+- A route with a second destination opens Snapp's ride options, where that control now lives, and adds it. Confirming the options stays with the rider.
+- The message for a route that could not be placed said that it had been.
+
 ## [2.8.0] - 2026-11-29
 
 ### Added
@@ -195,7 +203,8 @@ The first release of these changes. The v2.6.0 tag was never published: its rele
 
 First public release.
 
-[Unreleased]: https://github.com/MehdiHadizadeh/yeghadam/compare/v2.8.0...HEAD
+[Unreleased]: https://github.com/MehdiHadizadeh/yeghadam/compare/v2.8.1...HEAD
+[2.8.1]: https://github.com/MehdiHadizadeh/yeghadam/releases/tag/v2.8.1
 [2.8.0]: https://github.com/MehdiHadizadeh/yeghadam/releases/tag/v2.8.0
 [2.7.1]: https://github.com/MehdiHadizadeh/yeghadam/releases/tag/v2.7.1
 [2.7.0]: https://github.com/MehdiHadizadeh/yeghadam/releases/tag/v2.7.0

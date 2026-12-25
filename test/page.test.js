@@ -19,7 +19,8 @@ function storage() {
 // fetchImpl(url, init) is the network; `stored` is what the page's settings held before it loaded. Returns the sandbox
 // (the page's window) and a log of requests.
 // native: an object to stand in for the Android bridge (YeghadamNative), when given; key: the bridge key the app injects.
-function page(fetchImpl, noAbort, stored, native, key) {
+// extra(w): changes the window before the script runs.
+function page(fetchImpl, noAbort, stored, native, key, extra) {
   const requests = [];
   const noop = () => {};
   const w = {
@@ -40,6 +41,7 @@ function page(fetchImpl, noAbort, stored, native, key) {
   if (stored) w.localStorage.setItem('yeghadam:settings', JSON.stringify(stored));
   if (native) w.YeghadamNative = native;
   if (key) w.__yeghadamKey = key;
+  if (extra) extra(w);
   vm.runInNewContext(SOURCE, w);
   return { w, requests, usage: () => JSON.parse(w.localStorage.getItem('yeghadam:usage') || '{}') };
 }
@@ -263,4 +265,69 @@ test('settings open without a route and close back to the map', () => {
   assert.equal(p.w.__yeghadamBack(), true, 'back closes the settings');
   assert.equal(st.prefs, false);
   assert.equal(st.sheet, false, 'no route: the panel closes too');
+});
+
+// Snapp's start page as its web app v19 builds it: no global mapboxgl, the map container is not a React element, and the
+// Map sits in the state of a hook of the component around it. The confirm button is on screen all the time and takes the
+// map's centre at the moment of the click; a second destination is added from the ride options sheet. pull: where the page itself moves the map to, once, after the first move.
+function snappStart(w, pull) {
+  const confirmed = [];
+  let center = { lng: 51.3, lat: 35.6 }, moving = false;
+  const el = {}, tick = (f, ms) => setTimeout(f, ms / 1000);
+  const map = {
+    getContainer: () => el, getCenter: () => center, isMoving: () => moving, getZoom: () => 15, on() {},
+    project: () => ({ x: 0, y: 0 }), getCanvasContainer: () => ({ addEventListener() {} }),
+    easeTo(o) {
+      moving = true;
+      // slower than asked, as on a busy phone
+      tick(() => {
+        moving = false;
+        center = { lng: o.center[0], lat: o.center[1] };
+        if (pull) { center = { lng: pull.lng, lat: pull.lat }; pull = null; }
+      }, 2500);
+    },
+  };
+  const proxy = { inner: { _map: map } };
+  const hooks = { memoizedState: null, next: { memoizedState: null, next: { memoizedState: null, next: { memoizedState: null, next: { memoizedState: proxy, next: null } } } } };
+  el.parentElement = { __reactFiber$x: { memoizedProps: {}, memoizedState: null, return: { memoizedProps: {}, memoizedState: hooks, return: null } } };
+  const names = ['تأیید مبدأ', 'تأیید مقصد', 'تأیید مقصد دوم'];
+  let screen = 'pins'; // then 'price', 'options'
+  const button = (textContent, click) => ({ textContent, click, children: [], getClientRects: () => [1], closest: () => null, matches: () => true });
+  w.document.contains = (x) => x === el;
+  w.document.querySelector = (q) => (q === '.mapboxgl-map' ? el : null);
+  w.document.querySelectorAll = (q) => {
+    if (!q.startsWith('button')) return [];
+    if (screen === 'pins') return [button(names[confirmed.length], () => { confirmed.push(center); if (confirmed.length > 1) screen = 'price'; })];
+    if (screen === 'options') return [button('مقصد دوم', () => { screen = 'pins'; })];
+    return [button('گزینه‌های سفر', () => { screen = 'options'; }), button('درخواست اسنپ', () => { throw new Error('a ride was requested'); })];
+  };
+  w.setInterval = (f, ms) => { const t = setInterval(f, Math.max(1, ms / 1000)); t.unref(); return t; };
+  return confirmed;
+}
+const until = async (f) => { for (let i = 0; i < 400 && !f(); i++) await new Promise((r) => setTimeout(r, 5)); };
+
+test('a route from the other service is confirmed on its own points, though Snapp has no global map', { timeout: 10000 }, async () => {
+  let confirmed;
+  const p = page(() => answer(OK), false, null, null, null, (w) => { confirmed = snappStart(w); });
+  p.w.__yeghadamStartRoute(ROUTE);
+  await until(() => confirmed.length === 2);
+  assert.deepEqual(plain(confirmed), ROUTE.map((q) => ({ lng: q.lng, lat: q.lat })));
+});
+
+test('a carried point is sent again when the page pulls the map off it, and a second start does not confirm early', { timeout: 10000 }, async () => {
+  let confirmed;
+  const p = page(() => answer(OK), false, null, null, null, (w) => { confirmed = snappStart(w, { lat: 35.7003, lng: 51.4003 }); });
+  p.w.__yeghadamStartRoute(ROUTE);
+  p.w.__yeghadamStartRoute(ROUTE);
+  await until(() => confirmed.length === 2);
+  assert.deepEqual(plain(confirmed), ROUTE.map((q) => ({ lng: q.lng, lat: q.lat })));
+});
+
+test('a second destination is added from Snapp\'s ride options', { timeout: 10000 }, async () => {
+  let confirmed;
+  const route = ROUTE.concat({ lat: 35.72, lng: 51.42 });
+  const p = page(() => answer(OK), false, null, null, null, (w) => { confirmed = snappStart(w); });
+  p.w.__yeghadamStartRoute(route);
+  await until(() => confirmed.length === 3);
+  assert.deepEqual(plain(confirmed), route.map((q) => ({ lng: q.lng, lat: q.lat })));
 });
